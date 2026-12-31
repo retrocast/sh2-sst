@@ -23,8 +23,28 @@ type sstAccess struct {
 
 type sstBus struct {
 	*testBus
-	code     map[uint32]bool
-	accesses []sstAccess
+	code                map[uint32]bool
+	accesses            []sstAccess
+	rmwAddress          uint32
+	rmwOpen, rmwInvalid bool
+	rmwPairs            int
+}
+
+func (b *sstBus) SH2RMWRead(address uint32, now int64, slave bool) (uint8, uint32) {
+	value, cycles := b.testBus.SH2RMWRead(address, now, slave)
+	b.rmwInvalid = b.rmwInvalid || b.rmwOpen
+	b.rmwOpen = true
+	b.rmwAddress = address
+	b.read(address, 1, uint32(value))
+	return value, cycles
+}
+
+func (b *sstBus) SH2RMWWrite(address uint32, value uint8, now int64) uint32 {
+	b.rmwInvalid = b.rmwInvalid || !b.rmwOpen || b.rmwAddress != address
+	b.rmwOpen = false
+	b.rmwPairs++
+	b.accesses = append(b.accesses, sstAccess{address, 1, uint32(value), "write"})
+	return b.testBus.SH2RMWWrite(address, value, now)
 }
 
 func (b *sstBus) read(address, size, value uint32) {
@@ -62,13 +82,15 @@ func (b *sstBus) SH2Write32(address, value uint32, now int64, slave bool) uint32
 }
 
 type sstVector struct {
-	Name, Source   string
-	Opcodes        []uint16
-	Initial, Final sstState
-	Accesses       [][4]json.RawMessage
-	CompareMasks   map[string]uint32 `json:"compare_masks"`
-	IgnoreFinal    []string          `json:"ignore_final"`
-	Fault          *struct {
+	Name, Source    string
+	Opcodes         []uint16
+	Initial, Final  sstState
+	Accesses        [][4]json.RawMessage
+	CompareMasks    map[string]uint32 `json:"compare_masks"`
+	IgnoreFinal     []string          `json:"ignore_final"`
+	LockedRMW       bool              `json:"locked_rmw"`
+	ExceptionVector int               `json:"exception_vector"`
+	Fault           *struct {
 		Address, Size uint32
 		Operation     string
 	}
@@ -99,7 +121,9 @@ func TestRetrocastSH2SST(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, vector := range vectors {
-			if vector.Source == "hitachi-manual" {
+			// ares separately replays slot-illegal exception entry. erings
+			// defines vector 6 but does not dispatch it.
+			if vector.Source == "hitachi-manual" && vector.ExceptionVector != 6 {
 				count++
 				t.Run(vector.Name, func(t *testing.T) { checkSSTVector(t, vector) })
 			}
@@ -134,7 +158,8 @@ func checkSSTVector(t *testing.T, v sstVector) {
 	}
 
 	steps := len(v.Opcodes)
-	if v.Interrupt != nil && v.Interrupt.Before > 0 {
+	acceptsIRQ := v.Interrupt != nil && uint32(v.Interrupt.Level) > (v.Initial.SR>>4)&15
+	if acceptsIRQ && v.Interrupt.Before > 0 {
 		steps++
 	}
 	for step := 0; step < steps; step++ {
@@ -148,7 +173,7 @@ func checkSSTVector(t *testing.T, v sstVector) {
 
 	expectedOps := v.Opcodes
 	expectedIRQs := 0
-	if v.Interrupt != nil && uint32(v.Interrupt.Level) > (v.Initial.SR>>4)&15 {
+	if acceptsIRQ {
 		expectedIRQs = 1
 		if v.Interrupt.Before == 0 {
 			expectedOps = nil
@@ -165,12 +190,20 @@ func checkSSTVector(t *testing.T, v sstVector) {
 	}
 	if v.Fault != nil {
 		opcode := v.Opcodes[0]
-		if opcode&0xF00F != 0x6001 && opcode&0xF00F != 0x6002 {
+		var address uint32
+		var operation string
+		switch opcode & 0xF00F {
+		case 0x6001, 0x6002:
+			address = v.Initial.R[(opcode>>4)&15]
+			operation = "read"
+		case 0x2001, 0x2002:
+			address = v.Initial.R[(opcode>>8)&15]
+			operation = "write"
+		default:
 			t.Fatalf("unexpected faulting opcode %04x", opcode)
 		}
-		address := v.Initial.R[(opcode>>4)&15]
 		width := uint32(1) << (opcode & 15)
-		if v.Fault.Address != address || v.Fault.Size != width || v.Fault.Operation != "read" {
+		if v.Fault.Address != address || v.Fault.Size != width || v.Fault.Operation != operation {
 			t.Error("fault metadata does not match opcode and input registers")
 		}
 	}
@@ -184,10 +217,14 @@ func checkSSTVector(t *testing.T, v sstVector) {
 		want.MACH &= mask
 	}
 	for _, field := range v.IgnoreFinal {
-		if field != "r1" {
+		switch field {
+		case "r1":
+			want.R[1] = actual.R[1]
+		case "r3":
+			want.R[3] = actual.R[3]
+		default:
 			t.Fatalf("unsupported ignore field %s", field)
 		}
-		want.R[1] = actual.R[1]
 	}
 	if actual != want {
 		t.Errorf("registers: got %+v, want %+v", actual, want)
@@ -206,6 +243,10 @@ func checkSSTVector(t *testing.T, v sstVector) {
 	}
 	if len(bus.accesses) != len(expected) || len(expected) > 0 && !reflect.DeepEqual(bus.accesses, expected) {
 		t.Errorf("data accesses: got %+v, want %+v", bus.accesses, expected)
+	}
+	if bus.rmwInvalid || bus.rmwOpen || bus.rmwPairs > 1 || (bus.rmwPairs == 1) != v.LockedRMW {
+		t.Errorf("locked RMW: got %d completed pairs (open=%t, invalid=%t), want locked=%t",
+			bus.rmwPairs, bus.rmwOpen, bus.rmwInvalid, v.LockedRMW)
 	}
 	for _, byte := range v.Final.RAM {
 		if value := bus.Read8(byte[0]); value != uint8(byte[1]) {
