@@ -1,6 +1,6 @@
 # SH-2 Single-Step Tests
 
-Deterministic, emulator-derived Hitachi SH-2 instruction vectors for
+Deterministic Hitachi SH-2 instruction and CPU exception vectors for
 [Retrocast issue #73 P1](https://github.com/retrocast/retrocast/issues/73)
 and other SH-2 implementations.
 
@@ -12,7 +12,8 @@ Each `v1/XXXX.json` contains an array of cases whose first opcode is
 - `name` — Stable case identifier.
 - `opcodes` — One or two 16-bit instruction words at the initial PC,
   in execution order. A second word can be a delay slot or the next
-  sequential instruction. Stop after executing the listed words.
+  sequential instruction. Stop after executing the listed words or entering
+  the expected exception.
 - `initial` and `final` — R0–R15 in `r`, plus `pc`, `sr`, `pr`,
   `gbr`, `vbr`, `mach`, `macl`, and sparse byte-addressed `ram` as
   `[address, byte]` pairs. Load the initial bytes and compare the final bytes.
@@ -20,7 +21,20 @@ Each `v1/XXXX.json` contains an array of cases whose first opcode is
   `[address, size_in_bytes, value, "read" or "write"]`. Instruction fetches
   are implicit. Values use big-endian byte order.
 - `reference_cycles` — The interpreter's cycle count for the sequence,
-  suitable for emulator regression comparisons.
+  suitable for emulator regression comparisons. Manual-derived cases use null.
+- `source` — Present on manual-derived cases. Cases without this field come
+  from Yabause.
+- `compare_masks` — Optional bit masks for individual final state fields.
+  The `MAC.L` cases compare the low 16 bits of MACH, which are part of the
+  documented 48-bit result.
+- `fault` — Optional misaligned data access specification. Check the address
+  error frame and vector fetch. The faulting data transfer is outside the
+  `accesses` comparison. `ignore_final` lists final registers to skip
+  comparing when the fault leaves their contents unspecified by the test.
+- `interrupt` — Optional pending interrupt with a level and vector. Assert it
+  immediately before the zero-based opcode index in `before` and keep it
+  pending through the tested boundary. After a delay slot, give the CPU a
+  chance to accept the interrupt before executing the target instruction.
 
 ## Source and coverage
 
@@ -30,10 +44,13 @@ The generator runs the unmodified [Yabause SH-2 interpreter](https://github.com/
 as a separate executable. The scope is instruction behavior, including
 aligned memory accesses, branch delay slots, `TRAPA`, and `RTE`.
 
-Known gaps include PC-relative instructions in taken delay slots, saturated
-`MAC.L`, misaligned accesses, asynchronous interrupts, and hardware timing.
-Console hardware and peripherals belong in the corresponding Retrocast system
-tests.
+Directed cases use the [SH-1/SH-2 Programming Manual](https://www.bitsavers.org/components/hitachi/superH/1995_SH1_SH2_Programming_Manual_3rd_Edition.pdf)
+for taken-slot PC-relative instructions and saturated `MAC.L`. Misaligned
+word and longword loads, IRQ masking, and delay-slot IRQ deferral use sections
+4 and 5 of the [SH7604 Hardware Manual](https://antime.kapsi.fi/sega/files/sh7604.pdf).
+The directed expectations still need physical-hardware validation. Bus and
+pipeline timing require a separate hardware trace. Console hardware and
+peripherals belong in Retrocast system tests.
 
 ## Regenerate or verify
 

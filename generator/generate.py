@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from manual_vectors import vectors as manual_vectors
+
 
 HERE = Path(__file__).resolve().parent
 REVISION = "7e38821dbac265490f115e163c523a939acda759"
@@ -62,8 +64,9 @@ def main():
         )
 
     groups = defaultdict(list)
-    for line in output.splitlines():
-        vector = json.loads(line)
+    vectors = [json.loads(line) for line in output.splitlines()]
+    vectors.extend(manual_vectors())
+    for vector in vectors:
         add_ram(vector)
         groups[f"{vector['opcodes'][0]:04X}.json"].append(vector)
 
