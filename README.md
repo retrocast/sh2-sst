@@ -31,10 +31,16 @@ Each `v1/XXXX.json` contains an array of cases whose first opcode is
   error frame and vector fetch. The faulting data transfer is outside the
   `accesses` comparison. `ignore_final` lists final registers to skip
   comparing when the fault leaves their contents unspecified by the test.
+- `exception_vector` — The required exception vector when specified. The
+  illegal delay-slot cases require vector 6 and stop at exception entry.
 - `interrupt` — Optional pending interrupt with a level and vector. Assert it
   immediately before the zero-based opcode index in `before` and keep it
-  pending through the tested boundary. After a delay slot, give the CPU a
-  chance to accept the interrupt before executing the target instruction.
+  pending through the tested boundary. After a delay slot or an instruction
+  that defers the interrupt, check acceptance before executing the next
+  instruction.
+- `locked_rmw` — When true, the listed read and write belong to one locked
+  bus transaction. For `TAS.B`, the interpreter replay checks the lock
+  through the reference core's paired bus callbacks.
 
 ## Source and coverage
 
@@ -46,11 +52,16 @@ aligned memory accesses, branch delay slots, `TRAPA`, and `RTE`.
 
 Directed cases use the [SH-1/SH-2 Programming Manual](https://www.bitsavers.org/components/hitachi/superH/1995_SH1_SH2_Programming_Manual_3rd_Edition.pdf)
 for taken-slot PC-relative instructions and saturated `MAC.L`. Misaligned
-word and longword loads, IRQ masking, and delay-slot IRQ deferral use sections
-4 and 5 of the [SH7604 Hardware Manual](https://antime.kapsi.fi/sega/files/sh7604.pdf).
+word and longword loads and stores, illegal delay slots, IRQ masking, and
+IRQ deferral use sections 4 and 5 of the
+[SH7604 Hardware Manual](https://antime.kapsi.fi/sega/files/sh7604.pdf).
+Arithmetic cases cover carry, borrow and signed overflow with aliased and
+distinct register operands. The `TAS.B` cases cover every input byte and
+both incoming T values.
 The directed expectations still need physical-hardware validation. Bus and
 pipeline timing require a separate hardware trace. Console hardware and
-peripherals belong in Retrocast system tests.
+peripherals, bus arbitration with a second CPU, and cache coherency belong
+in Retrocast system tests.
 
 ## Regenerate or verify
 
